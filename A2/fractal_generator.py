@@ -17,7 +17,7 @@ import random
 
 import matplotlib.pyplot as plt
 from shapely.affinity import rotate, translate
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 
 
 def growth_rule(start_point, angle, length, depth, params, scene):
@@ -30,7 +30,21 @@ def growth_rule(start_point, angle, length, depth, params, scene):
     TODO: Choose a spatial query and how its result changes growth.
     You may implement either or both influences here or use accept_segment().
     """
-    raise NotImplementedError("TODO: return the heading and length after your spatial response.")
+    # Influence A (attraction)switched off: direction and length stay the same
+    if not params["influence_a_on"]:
+        return angle, length
+
+    # Direction from the start of this branch to the attractor (the light)
+    target = scene["attractor"]
+    dx = target.x - start_point[0]
+    dy = target.y - start_point[1]
+    if dx == 0 and dy == 0:
+        return angle, length
+    bearing = math.degrees(math.atan2(dy, dx))
+
+    # Shortest turn toward the light, between -180 and +180 degrees
+    turn = (bearing - angle + 180) % 360 - 180
+    return angle + params["attraction_strength"] * turn, length
 
 
 def accept_segment(candidate, depth, params, scene):
@@ -43,7 +57,15 @@ def accept_segment(candidate, depth, params, scene):
     TODO: Decide whether a spatial rule should accept or reject the candidate.
     Explain what rejection means for subsequent growth in your generator.
     """
-    raise NotImplementedError("TODO: return whether the candidate is accepted.")
+    # Wall (influence B) switched off: Every branch is kept.
+    if not params["influence_b_on"]:
+        return True
+
+    # Keep the branch only if it does not touch or cross the wall
+    # and stays at least the clearance distance away from it
+    wall = scene["wall"]
+    return (not candidate.intersects(wall)
+            and candidate.distance(wall) >= params["wall_clearance"])
 
 
 def endpoint(start_point, angle, length):
@@ -74,7 +96,38 @@ def generate_fractal(start_point, angle, length, depth, params, scene, rng):
     Connect two distinguishable spatial influences with independent on/off controls.
     Do not draw here or use a shared global output list.
     """
-    raise NotImplementedError("TODO: implement your baseline, stopping and branching rules.")
+    # Base case: stop if we went past max depth or the branch got too short
+    if depth > params["max_depth"] or length < params["min_length"]:
+        return []
+
+    # Influence A: may change the direction and length before the branch is made
+    angle, length = growth_rule(start_point, angle, length, depth, params, scene)
+
+    # Make this branch as a line from start to tip
+    tip = endpoint(start_point, angle, length)
+    segment = LineString([start_point, tip])
+
+    # Influence B: a rejected branch is dropped, together with all branches that would grow from it
+    if not accept_segment(segment, depth, params, scene):
+        return []
+
+    records = [{"geometry": segment, "depth": depth}]
+
+    # Last level: keep this branch but don't grow any new branches
+    if depth == params["max_depth"]:
+        return records
+
+    # Grow two new branches from the tip, one turning left and one turning right
+    for turn in (params["angle_delta"], -params["angle_delta"]):
+        # Small random wobble on the turn, kept between -angle_jitter and +angle_jitter
+        wobble = rng.uniform(-params["angle_jitter"], params["angle_jitter"])
+        branch_records = generate_fractal(
+            tip, angle + turn + wobble, length * params["length_scale"],
+            depth + 1, params, scene, rng)
+        records.extend(branch_records)
+
+    # Send back this branch plus everything that grew from it
+    return records
 
 
 def build_design(params, scene):
@@ -95,12 +148,34 @@ def build_design(params, scene):
 
 def draw_result(ax, records, scene):
     """Draw segment records on ax; scene holds your references. Return None."""
-    # TODO: Map appearance to a meaningful signal and explain the mapping.
-    for record in records:
-        x, y = record["geometry"].xy
-        ax.plot(x, y, color="#244b43", linewidth=1)
+    attractor = scene["attractor"]
 
-    # TODO: Draw your chosen reference geometries here if useful for interpretation.
+    for record in records:
+        segment = record["geometry"]
+        x, y = segment.xy
+
+        # Width shows depth: the trunk (depth 0) is 5 thick, each level 0.6 thinner
+        width = 5 - 0.6 * record["depth"]
+
+        # Colour shows distance to the light: close = green, middle = olive, far = brown
+        distance = segment.distance(attractor)
+        if distance < 60:
+            colour = "limegreen"
+        elif distance < 100:
+            colour = "olivedrab"
+        else:
+            colour = "saddlebrown"
+
+        ax.plot(x, y, color=colour, linewidth=width)
+
+    # Draw the wall and the light, so it is clear what the branches react to
+    wall_x, wall_y = scene["wall"].exterior.xy
+    ax.fill(wall_x, wall_y, color="salmon", alpha=0.4)
+    ax.scatter([attractor.x], [attractor.y], marker="*", s=250, color="orange")
+
+    # Same view in every image, so the four cases can be compared
+    ax.set_xlim(-100, 100)
+    ax.set_ylim(-5, 145)
     ax.set_aspect("equal", adjustable="box")
     ax.axis("off")
 
@@ -110,13 +185,21 @@ def main():
         "start_point": (0.0, 0.0),
         "angle": 90.0,
         "length": 40.0,
-        "max_depth": 5,
+        "max_depth": 7,
         "seed": 26,
         "influence_a_on": False,
         "influence_b_on": False,
-        # TODO: Add your generation rules and bounded-randomness settings.
-    }
-    scene = {}  # TODO: Choose and name the Shapely geometries your influences read.
+        "angle_delta": 25.0,     #generation rules
+        "length_scale": 0.7,     
+        "min_length": 1.0,
+        "angle_jitter": 0.0,  
+        "attraction_strength": 0.25,   # 0 = no pull, 1= branch turns fully toward the light 
+        "wall_clearance": 1.0,         # branches must stay at least this far from the wall
+    }      
+    scene = {
+        "attractor": Point(60.0, 120.0),        # light, the branches grow toward
+        "wall": box(22.0, 70.0, 34.0, 95.0),    # obstacle: min x, min y, max x, max y
+    }    
     try:
         records = build_design(params, scene)
     except NotImplementedError as error:
@@ -129,15 +212,15 @@ def main():
     output_dir.mkdir(exist_ok=True)
     # These paths are overwritten on each run. Change both filenames per case,
     # or rename the exported PNG/JSON pair before running the next comparison.
-    fig.savefig(output_dir / "starter_tree.png", dpi=180,
-                bbox_inches="tight", pad_inches=0.1)
+    fig.savefig(output_dir / "baseline.png", dpi=300,
+                bbox_inches="tight", pad_inches=0)
     metadata = {
         "parameters": params,
         "scene_wkt": {name: geometry.wkt for name, geometry in scene.items()},
         "segments": len(records),
-        "status": "Record your implemented recursive rules and the active influences for this output.",
+        "status": "Recursive tree; attraction (A) and wall (B) switches are recorded in parameters.",
     }
-    (output_dir / "starter_tree.json").write_text(
+    (output_dir / "baseline.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     print(metadata)
     plt.show()

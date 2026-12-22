@@ -5,6 +5,8 @@ Inputs: surface, u_count, v_count, pass_limit, fit_tolerance.
 Outputs: panel_surfaces and panel_errors. Keep out for the summary.
 """
 
+import rhinoscriptsyntax as rs
+
 def build_layout(surface_id, grid):
     """Sample the reference surface, build the quad panels, and measure fit.
 
@@ -13,7 +15,28 @@ def build_layout(surface_id, grid):
     'surface_id', 'area', and 'gap'. Here i and j locate the U and V intervals,
     area is the panel surface area, and gap is the sampled fit distance.
     """
-    raise NotImplementedError("TODO: build and score one NURBS quad per grid cell.")
+    points = []
+    for v in grid["v"]:
+        row = []
+        for u in grid["u"]:
+            actual_u, actual_v = rs.SurfaceParameter(surface_id, (u, v))
+            row.append(rs.EvaluateSurface(surface_id, actual_u, actual_v))
+        points.append(row)
+
+    panels = []
+    for j in range(len(grid["v"]) - 1):
+        for i in range(len(grid["u"]) - 1):
+            corners = [points[j][i], points[j][i + 1],
+                       points[j + 1][i + 1], points[j + 1][i]]
+            panel_id = rs.AddSrfPt(corners)
+            area = rs.SurfaceArea(panel_id)[0]
+            centroid = rs.SurfaceAreaCentroid(panel_id)[0]
+            u, v = rs.SurfaceClosestPoint(surface_id, centroid)
+            closest = rs.EvaluateSurface(surface_id, u, v)
+            gap = rs.Distance(centroid, closest)
+            panels.append({"i": i, "j": j, "surface_id": panel_id,
+                           "area": area, "gap": gap})
+    return {"grid": grid, "panels": panels}
 
 
 def score_strip(panels, fit_tolerance):
@@ -21,7 +44,10 @@ def score_strip(panels, fit_tolerance):
 
     A higher score means the strip should be refined first.
     """
-    raise NotImplementedError("TODO: score one strip of panels.")
+    score = 0
+    for panel in panels:
+        score += panel["area"] * max(0, panel["gap"] - fit_tolerance)
+    return score
 
 
 def insert_division(layout, fit_tolerance):
@@ -30,8 +56,45 @@ def insert_division(layout, fit_tolerance):
     Return a new grid with one value inserted in U or V, or None if there is
     no strip to refine. Keep existing values and endpoints.
     """
-    raise NotImplementedError("TODO: choose a strip and insert one UV value.")
+    grid = layout["grid"]
+    best_score = 0
+    best_direction = None
+    best_index = None
+    best_strip = []
 
+    for direction in ["u", "v"]:
+        if direction == "u":
+            key = "i"
+        else:
+            key = "j"
+        for index in range(len(grid[direction]) - 1):
+            strip = []
+            for panel in layout["panels"]:
+                if panel[key] == index:
+                    strip.append(panel)
+            score = score_strip(strip, fit_tolerance)
+            print(direction, index, "Score:", score)
+            if score > best_score:
+                best_score = score
+                best_direction = direction
+                best_index = index
+                best_strip = strip
+
+    if best_direction is None:
+        return None
+
+    new_grid = {"u": grid["u"].copy(), "v": grid["v"].copy()}
+    values = new_grid[best_direction]
+    midpoint = (values[best_index] + values[best_index + 1]) / 2
+    values.insert(best_index + 1, midpoint)
+
+    print("Winning strip:", best_direction, best_index)
+    for panel in best_strip:
+        print("Panel:", panel["i"], panel["j"],
+              "Area:", panel["area"], "Gap:", panel["gap"])
+    print("Inserted UV:", midpoint)
+    print("New grid:", new_grid)
+    return new_grid
 
 panels_u, panels_v = int(u_count), int(v_count)
 grid = {

@@ -1,0 +1,26 @@
+{
+  "parameters": {
+    "start_point": [
+      0.0,
+      0.0
+    ],
+    "angle": 90.0,
+    "length": 40.0,
+    "max_depth": 7,
+    "seed": 26,
+    "influence_a_on": true,
+    "influence_b_on": true,
+    "angle_delta": 25.0,
+    "length_scale": 0.7,
+    "min_length": 1.0,
+    "angle_jitter": 0.0,
+    "attraction_strength": 0.25,
+    "wall_clearance": 1.0
+  },
+  "scene_wkt": {
+    "attractor": "POINT (60 120)",
+    "wall": "POLYGON ((34 70, 34 95, 22 95, 22 70, 34 70))"
+  },
+  "segments": 98,
+  "status": "Recursive tree; attraction (A) and wall (B) switches are recorded in parameters."
+}
